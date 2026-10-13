@@ -33,7 +33,7 @@ table.byday tr { cursor: pointer; } table.byday tr.on td { background: var(--sur
 
   <div class="official" role="note">
     <span class="label" style="padding-top:2px">Método</span>
-    <div><b>Tres conjuntos de pronóstico — ECMWF IFS ENS, ECMWF AIFS ENS (inteligencia artificial) y NOAA GEFS — frente a lluvia observada por CHIRPS v3 preliminar</b> (satélite + estaciones, ~5 km). La versión <i>calibrada</i> corrige el sesgo aprendido solo con días ya observados antes de emitir cada pronóstico; está en evaluación y aún no cambia el gemelo. Un evento «se pronosticó» si la probabilidad fue ≥ 50 % (≥ 30 % en la versión calibrada). Las ventanas del pronóstico van de 12Z a 12Z y se comparan con la mitad de dos días UTC de CHIRPS. Con las estaciones del INAMHI esta comparación será más precisa.</div>
+    <div><b>Cuatro conjuntos de pronóstico — ECMWF IFS ENS, ECMWF AIFS ENS (inteligencia artificial), NOAA GEFS y Google WeatherNext 2 (inteligencia artificial) — frente a lluvia observada por CHIRPS v3 preliminar</b> (satélite + estaciones, ~5 km). La versión <i>calibrada</i> corrige el sesgo aprendido solo con días ya observados antes de emitir cada pronóstico; está en evaluación y aún no cambia el gemelo. Un evento «se pronosticó» si la probabilidad fue ≥ 50 % (≥ 30 % en la versión calibrada). Las ventanas del pronóstico van de 12Z a 12Z y se comparan con la mitad de dos días UTC de CHIRPS. Con las estaciones del INAMHI esta comparación será más precisa. <span class="note">WeatherNext 2: © 2024-6 Google LLC, cuyos modelos de aprendizaje automático generaron los datos experimentales, disponibles bajo <a href="https://storage.googleapis.com/weathernext-public/terms-of-use.pdf">estos términos</a>; los datos de fechas pasadas se publican bajo CC BY 4.0. Datos para modelado experimental, no validados ni aprobados para uso operativo.</span></div>
   </div>
 
   <div class="grid">
@@ -87,7 +87,7 @@ const OUT = { hit: ['Acierto', 'var(--hit)'], miss: ['Fallo', 'var(--miss)'], fa
 const RAIN = d3.scaleThreshold([1, 5, 10, 20, 30, 50], ['#f3f6f8', '#d2e4f1', '#9ec8e4', '#5aa2d1', '#2b75b3', '#174f8c', '#0b2f5c']);
 const DIFF = d3.scaleThreshold([-20, -10, -3, 3, 10, 20], ['#2b6cb0', '#6ea3d6', '#bcd7ee', '#eceeed', '#f2c09a', '#e07b4a', '#b23b1b']);
 const st = { run: null, src: 'ecmwf_ifs_ens', cal: false, lead: 1, thr: 20, lvl: 'parroquia', mode: 'outcome', data: null };
-const SRC = { ecmwf_ifs_ens: 'ECMWF IFS ENS · 50', ecmwf_aifs_ens: 'ECMWF AIFS ENS (IA) · 50', noaa_gefs: 'NOAA GEFS · 31' };
+const SRC = { ecmwf_ifs_ens: 'ECMWF IFS ENS · 50', ecmwf_aifs_ens: 'ECMWF AIFS ENS (IA) · 50', noaa_gefs: 'NOAA GEFS · 31', weathernext_2: 'Google WeatherNext 2 (IA) · 64' };
 const cache = new Map();
 const P = (r, cal = st.cal) => r[(cal && r['cp' + st.thr] != null ? 'cp' : 'p') + st.thr];
 const MED = (r, cal = st.cal) => cal && r.cmed != null ? r.cmed : r.med;

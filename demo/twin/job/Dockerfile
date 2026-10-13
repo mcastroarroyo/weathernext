@@ -6,4 +6,5 @@ COPY pipeline/requirements.txt pipeline/
 RUN pip install --no-cache-dir -r pipeline/requirements.txt google-cloud-storage
 COPY . .
 ENV PYTHONUNBUFFERED=1
-CMD ["python", "daily.py"]
+ENTRYPOINT ["python"]
+CMD ["daily.py"]

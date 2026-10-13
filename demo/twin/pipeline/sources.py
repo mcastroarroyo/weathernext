@@ -2,6 +2,7 @@
 
   aifs  ECMWF AIFS ENS open data (machine-learning ensemble, 50 members, 0.25°, CC BY 4.0) from the Google Cloud mirror
   gefs  NOAA GEFS (31 members, 0.5°, public domain) from the NOAA bucket on Google Cloud; only the rain field is read (byte ranges)
+  weathernext_2  Google WeatherNext 2 (64 members, 0.25°): see wn2.py for the data terms
 
 Each fetch(init, workdir) returns (init, lat, lon, steps, tp) like pipeline.read_ens(): tp[member, step, lat, lon] is rain
 accumulated since init in metres, cut to Ecuador, at steps 0, 24, ..., 360 h. Both use the same init as the IFS run so the
@@ -101,4 +102,9 @@ def gefs(init, workdir=None):
     return finish(init, lat, lon, tp)
 
 
-SOURCES = {'ecmwf_aifs_ens': aifs, 'noaa_gefs': gefs}
+def weathernext_2(init, workdir=None):
+    import wn2                                    # Google WeatherNext 2, 64 members (Zarr on Cloud Storage)
+    return wn2.fetch(init)
+
+
+SOURCES = {'ecmwf_aifs_ens': aifs, 'noaa_gefs': gefs, 'weathernext_2': weathernext_2}

@@ -340,7 +340,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--skip-download', action='store_true')
     ap.add_argument('--bq', metavar='PROJECT')
-    ap.add_argument('--sources', default='ecmwf_aifs_ens,noaa_gefs', help='extra ensembles to verify (comma list, empty for none)')
+    ap.add_argument('--sources', default='ecmwf_aifs_ens,noaa_gefs,weathernext_2', help='extra ensembles to verify (comma list, empty for none)')
     ap.add_argument('--crop', action='store_true', help='keep only the Ecuador window of each GRIB step (Cloud Run Job)')
     a = ap.parse_args()
     if not a.skip_download: download_ens(crop=a.crop)
