@@ -94,6 +94,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .layers input { accent-color: var(--accent); margin: 0; }
 .layers .tag { font: 600 10px/1 var(--f-body); color: var(--warm); border: 1px solid var(--warm); border-radius: 999px; padding: 2px 6px; margin-left: auto; white-space: nowrap; }
 .layers .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+.layers .grp { font-weight: 600; margin-top: 4px; } .layers .sub { padding-left: 18px; } .layers .ilegend { padding-left: 18px; display: flex; gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+.layers .ilegend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 3px; vertical-align: -1px; border: 1px solid var(--ink); }
+.basin { fill: transparent; stroke: var(--accent); stroke-width: 1.4; stroke-dasharray: 5 3; } .basin:hover { fill: color-mix(in srgb, var(--accent) 12%, transparent); }
+.ist { stroke: var(--ink); stroke-width: .8; cursor: pointer; } .ist.dry { fill: var(--surface, #fff); }
 .ramp { display: flex; height: 8px; border-radius: 3px; overflow: hidden; } .ramp span { flex: 1; }
 .rampx { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
 .storybtn { font: 600 13px/1.15 var(--f-body); border: 1px solid var(--accent); background: var(--surface); color: var(--accent); border-radius: 5px; padding: 8px 6px; cursor: pointer; }
@@ -225,7 +229,8 @@ details.legal p { margin: 8px 0 0; max-width: 110ch; }
 <script>
 const TOPO = /*__TOPO__*/;            // INEC 2024 parishes (cantons and provinces are merged below)
 const NAMES = /*__NAMES__*/;          // { code: name } for provinces and cantons
-const ROADS_T = /*__ROADS__*/null;    // MIT Red Vial Estatal (tagged with parish/canton/province)
+const ROADS_T = /*__ROADS__*/null;
+const CUENCAS_T = /*__CUENCAS__*/null;   // INAMHI hydrographic basins (open data)    // MIT Red Vial Estatal (tagged with parish/canton/province)
 const REAL = /*__REAL__*/null;        // pipeline output: ECMWF ENS per area + GEOGloWS gauges
 const REALA = REAL ? Object.fromEntries(Object.entries(REAL.areas).map(([lv, rows]) => [lv, new Map(rows.map(r => [r.code, r]))])) : null;
 const REALG = REAL ? new Map(REAL.gauges.map(g => [g.name, g])) : null;
@@ -283,7 +288,7 @@ for (const pr of U.provincia.values()) { const cs = children.provincia.get(pr.co
 const GALAP = [...U.provincia.values()].find(p => norm(p.name) === 'galapagos');
 
 // ---------- forecast cells ----------
-const LY = { fill: 'riesgo', malla: false, floodhub: true, geoglows: true, vias: false };   // map layers
+const LY = { fill: 'riesgo', malla: false, floodhub: true, geoglows: true, vias: false, i_est: false, i_wrf: false, i_cuencas: false, i_normal: false };   // map layers (i_* = INAMHI)
 const st = { mode: REAL ? 'real' : 'demo', scn: 'muy', day: REAL ? 3 : 7, thr: REAL ? 20 : 50, view: 'riesgo', prov: null, canton: null, parr: null, gauge: null };
 const S = () => SCEN.find(s => s.id === st.scn);
 const sf = () => st.mode === 'real' ? 1 : S().f;
@@ -317,6 +322,8 @@ function compute() {
 const cell = (u, d = st.day) => G[u.level].get(u.code)[d];
 
 // ---------- MIT road network ----------
+const CUENCAS = CUENCAS_T ? topojson.feature(CUENCAS_T, CUENCAS_T.objects.cuencas_inamhi).features.filter(f => f.properties.nombre !== 'GALAPAGOS')
+  .map(f => ({ f, nombre: f.properties.nombre.toLowerCase().replace('cuena ', 'cuenca ').replace(/(^|\s)(\S)/g, (m, a, b) => a + b.toUpperCase()).replace(/ (Del|De) /g, m => m.toLowerCase()) })) : [];
 const ROADS = ROADS_T ? topojson.feature(ROADS_T, ROADS_T.objects.vias).features.map(f => ({ ...f.properties, f })) : [];
 const roadLevel = (r, d = st.day) => { const p = U.parroquia.get(r.parr); return p ? cell(p, d).level : 1; };
 const inArea = r => st.canton ? r.canton === st.canton : st.prov ? r.prov === st.prov : true;
@@ -357,13 +364,31 @@ const svg = d3.select('#map'), W = 760, H = 620;
 const gInset = svg.append('g').attr('class', 'inset');
 gInset.append('rect').attr('x', 10).attr('y', 455).attr('width', 170).attr('height', 155).attr('rx', 4);
 gInset.append('text').attr('x', 18).attr('y', 470).text('Galápagos');
-const gUnits = svg.append('g'), gGrid = svg.append('g'), gProv = svg.append('g'), gRoads = svg.append('g'), gFlood = svg.append('g'), gGauges = svg.append('g'), gLabels = svg.append('g');
+const gUnits = svg.append('g'), gWms = svg.append('g').attr('class', 'wms').attr('clip-path', 'url(#clipEc)'), gBasins = svg.append('g'), gGrid = svg.append('g'), gProv = svg.append('g'), gRoads = svg.append('g'), gFlood = svg.append('g'), gInamhi = svg.append('g'), gGauges = svg.append('g'), gLabels = svg.append('g');
 const RAMP = ['var(--b0)', 'var(--b1)', 'var(--b2)', 'var(--b3)', 'var(--b4)'];
 const rampOf = p => RAMP[p < .1 ? 0 : p < .3 ? 1 : p < .5 ? 2 : p < .7 ? 3 : 4];
 const unitFill = u => LY.fill === 'riesgo' ? lvlVar(cell(u).level) : LY.fill === 'lluvia' ? rampOf(cell(u).p) : 'var(--land-off)';
 const FH = REAL && REAL.floodhub ? REAL.floodhub : [];
 const FHCOL = { NO_FLOODING: 'var(--fh0)', ABOVE_NORMAL: 'var(--r2)', SEVERE: 'var(--r3)', EXTREME: 'var(--r4)' };
 const FHTXT = { NO_FLOODING: 'sin crecida', ABOVE_NORMAL: 'sobre lo normal', SEVERE: 'severa', EXTREME: 'extrema', UNKNOWN: 'sin dato' };
+// ---------- INAMHI open data (stations every 3 h from our job; WRF, basins and normals straight from its GeoServer WMS) ----------
+let INAMHI = null;
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const IMM = [[0, 'var(--land-off)'], [1, 'var(--b1)'], [5, 'var(--b2)'], [20, 'var(--b3)'], [50, 'var(--b4)']];
+const iCol = mm => IMM.reduce((c, [t, v]) => mm >= t ? v : c, IMM[0][1]);
+const ymd = d => d.toISOString().slice(0, 10);
+function validDate(d) { return new Date(base().getTime() + (d - 1) * 864e5); }
+function wrfTime(d) {   // WRF 24 h rain valid on the twin's selected day (real forecast only)
+  if (!INAMHI || !INAMHI.wrf_times || st.mode !== 'real') return null;
+  return INAMHI.wrf_times.find(t => t.slice(0, 10) === ymd(validDate(d))) || null;
+}
+function wmsLayers(d) {
+  const L = [];
+  if (LY.i_normal) L.push({ k: 'normal', layer: `geonode:${MESES[validDate(d).getUTCMonth()]}1985_2015`, op: .55 });
+  if (LY.i_wrf && wrfTime(d)) L.push({ k: 'wrf', layer: 'inamhi:wrf_24h_precipitacion', time: wrfTime(d), op: .72 });
+  return L;
+}
+fetch('inamhi/estaciones.json', { cache: 'no-store' }).then(r => r.ok ? r.json() : null).then(j => { if (j) { INAMHI = j; LY.i_est = true; render(); } }).catch(() => {});
 const tip = document.getElementById('tip');
 let proj, path;
 const mainland = { type: 'FeatureCollection', features: [...U.provincia.values()].filter(p => p !== GALAP).map(p => ({ type: 'Feature', properties: {}, geometry: p.feature })) };
@@ -410,6 +435,21 @@ function drawMap() {
     .attr('x', c => proj([c.lon - hs, c.lat + hs])[0]).attr('y', c => proj([c.lon - hs, c.lat + hs])[1])
     .attr('width', c => proj([c.lon + hs, c.lat])[0] - proj([c.lon - hs, c.lat])[0]).attr('height', c => proj([c.lon, c.lat - hs])[1] - proj([c.lon, c.lat + hs])[1])
     .style('fill', c => rampOf(c.p[String(st.thr)][d - 1])).style('opacity', .62);
+  // INAMHI WMS: the map is linear in lon/lat, so one EPSG:4326 image over the current view fits exactly
+  const [lx0, ly0] = proj.invert([0, 0]), [lx1, ly1] = proj.invert([W, H]);
+  let cp = svg.select('#clipEc'); if (cp.empty()) cp = svg.append('defs').append('clipPath').attr('id', 'clipEc');
+  cp.selectAll('path').data([mainland]).join('path').attr('d', path);
+  const wms = INAMHI ? wmsLayers(d) : [];
+  gWms.selectAll('image').data(wms, w => w.k + (w.time || '')).join('image').attr('x', 0).attr('y', 0).attr('width', W).attr('height', H)
+    .attr('preserveAspectRatio', 'none').style('opacity', w => w.op).style('pointer-events', 'none')
+    .attr('href', w => `${INAMHI.wms}?service=WMS&version=1.1.1&request=GetMap&layers=${w.layer}&styles=&srs=EPSG:4326&bbox=${lx0},${ly1},${lx1},${ly0}&width=${W * 2}&height=${H * 2}&format=image/png&transparent=true${w.time ? '&time=' + w.time : ''}`);
+  gBasins.selectAll('path').data(LY.i_cuencas ? CUENCAS : [], c => c.nombre).join('path').attr('class', 'basin').attr('d', c => path(c.f))
+    .on('mousemove', (e, c) => showTip(e, `<b>${c.nombre}</b><br>Cuenca hidrográfica · INAMHI`)).on('mouseleave', hideTip);
+  const ist = LY.i_est && INAMHI ? INAMHI.estaciones.filter(s => s.lluvia) : [];
+  gInamhi.selectAll('circle').data(ist, s => s.codigo).join('circle').attr('class', s => 'ist' + (s.r24 > 0 ? '' : ' dry'))
+    .attr('cx', s => proj([s.lon, s.lat])[0]).attr('cy', s => proj([s.lon, s.lat])[1]).attr('r', s => (3.2 + Math.min(5, Math.sqrt(s.r24 || 0))) * (dep ? 1.25 : 1))
+    .style('fill', s => s.r24 > 0 ? iCol(s.r24) : null)
+    .on('mousemove', (e, s) => showTip(e, istTip(s))).on('mouseleave', hideTip);
   // Google Flood Hub gauges (latest real status)
   const fh = LY.floodhub ? FH : [];
   gFlood.selectAll('circle').data(fh, g => g.id).join('circle').attr('class', g => 'fh' + (g.verified ? ' ver' : ''))
@@ -445,6 +485,14 @@ function onUnitClick(o) {
   else if (depth() === 0) { st.prov = u.parent; st.canton = null; st.parr = null; }   // national: open the province
   else { st.canton = u.code; st.parr = null; }                                       // province: open the canton
   render();
+}
+function istTip(s) {
+  const mx = Math.max(1, ...s.serie.map(x => x.mm || 0)), bw = 6;
+  const bars = s.serie.slice(-24).map((x, i) => `<rect x="${i * bw}" y="${30 - 28 * (x.mm || 0) / mx}" width="${bw - 1}" height="${28 * (x.mm || 0) / mx}" fill="var(--b3)"/>`).join('');
+  const hora = s.ultima ? new Date(s.ultima).toLocaleString('es-EC', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'America/Guayaquil' }) : '—';
+  return `<b>${s.nombre}</b> · ${s.codigo} · INAMHI<br>Estación ${s.tipo} · ${fmt.format(Math.round(s.alt))} m<br>`
+    + `Lluvia: 1 h ${s.r1} · 3 h ${s.r3} · 12 h ${s.r12} · <b>24 h ${s.r24} mm</b><br><span style="opacity:.8">Último dato ${hora} (hora de Ecuador) · ${s.horas} h registradas</span>`
+    + (s.serie.length ? `<br><svg width="${24 * bw}" height="32" style="margin-top:4px">${bars}<line x1="0" x2="${24 * bw}" y1="30.5" y2="30.5" stroke="var(--line)"/></svg>` : '');
 }
 function showTip(e, html) { const r = document.querySelector('.mapcard').getBoundingClientRect(); tip.innerHTML = html; tip.style.left = Math.min(e.clientX - r.left + 12, r.width - 270) + 'px'; tip.style.top = (e.clientY - r.top + 12) + 'px'; tip.style.opacity = 1; }
 function hideTip() { tip.style.opacity = 0; }
@@ -600,7 +648,8 @@ function render() {
   const dep = depth();
   document.getElementById('mapnote').textContent = st.view === 'mit' ? 'Rojo = tramo en parroquia de nivel 3–4 · pase el cursor por una vía'
     : ['Toque una provincia para entrar', 'Toque un cantón para ver sus parroquias', 'Toque una parroquia para ver su detalle'][dep];
-  document.getElementById('mapsrc').textContent = 'Límites INEC 2024 (CC BY-IGO)' + (LY.floodhub && FH.length ? ' · Google Flood Hub (CC BY 4.0)' : '') + (st.view === 'mit' || LY.vias ? ' · Red Vial Estatal MIT' : '');
+  document.getElementById('mapsrc').textContent = 'Límites INEC 2024 (CC BY-IGO)' + (LY.floodhub && FH.length ? ' · Google Flood Hub (CC BY 4.0)' : '') + (st.view === 'mit' || LY.vias ? ' · Red Vial Estatal MIT' : '')
+    + (INAMHI && (LY.i_est || LY.i_wrf || LY.i_cuencas || LY.i_normal) ? ' · INAMHI, datos abiertos (WRF: ODbL)' : '');
   renderCrumbs(); renderLayers(); drawMap(); renderKPIs(); renderDetail(); renderBrief();
 }
 
@@ -617,14 +666,41 @@ function renderLayers() {
     fills.map(([v, n]) => `<label><input type="radio" name="fill" value="${v}" ${LY.fill === v ? 'checked' : ''}>${n}</label>`).join('')
     + (LY.fill === 'lluvia' ? `<div class="ramp">${RAMP.map(c => `<span style="background:${c}"></span>`).join('')}</div><div class="rampx"><span>0 %</span><span>30</span><span>50</span><span>70</span><span>100 %</span></div>` : '')
     + ov.map(([k, n, ok, why, col]) => `<label class="${ok ? '' : 'off'}"><input type="checkbox" data-k="${k}" ${LY[k] && ok ? 'checked' : ''} ${ok ? '' : 'disabled'}><span class="dot" style="background:${col}"></span>${n}${why ? ` <span class="tag" style="color:var(--muted);border-color:var(--line)">${why}</span>` : ''}</label>`).join('')
-    + `<label class="off"><input type="checkbox" disabled><span class="dot" style="background:var(--official-line)"></span>Datos oficiales INAMHI · INOCAR · SNGR<span class="tag">Solicitud de acceso</span></label>`;
+    + inamhiPanel()
+    + `<label class="off"><input type="checkbox" disabled><span class="dot" style="background:var(--official-line)"></span>INOCAR · SNGR · radares<span class="tag">Solicitud de acceso</span></label>`;
   document.querySelectorAll('#layers input[name=fill]').forEach(i => i.onchange = () => { LY.fill = i.value; render(); });
   document.querySelectorAll('#layers input[data-k]').forEach(i => i.onchange = () => { LY[i.dataset.k] = i.checked; render(); });
+  const g = document.querySelector('#layers input[data-g=inamhi]');
+  if (g) { g.indeterminate = INAMHI_KEYS.some(k => LY[k]) && !INAMHI_KEYS.every(k => LY[k] || !inamhiOk(k)); g.onchange = () => { INAMHI_KEYS.forEach(k => LY[k] = g.checked && !!inamhiOk(k)); render(); }; }
+}
+const INAMHI_KEYS = ['i_est', 'i_wrf', 'i_cuencas', 'i_normal'];
+function rampLegend(ent, title) {   // compact colour bar from a GeoServer colour map
+  if (!ent || !ent.length) return '';
+  const f = ent.filter(x => x[1].toUpperCase() !== '#FFFFFF'), e = f.length > 16 ? d3.range(16).map(i => f[Math.round(i * (f.length - 1) / 15)]) : f, n = e.length;
+  const ticks = [0, Math.floor(n / 3), Math.floor(2 * n / 3), n - 1].filter((v, i, a) => a.indexOf(v) === i);
+  return `<div class="ilegend" style="display:block"><div>${title}</div><div class="ramp" style="margin:3px 0 1px">${e.map(x => `<span style="background:${x[1]}"></span>`).join('')}</div>`
+    + `<div style="display:flex;justify-content:space-between">${ticks.map(i => `<span>${fmt.format(e[i][0])}</span>`).join('')}</div></div>`;
+}
+function inamhiOk(k) { return k === 'i_cuencas' ? CUENCAS.length > 0 : INAMHI && (k !== 'i_wrf' || wrfTime(st.day)); }
+function inamhiPanel() {
+  if (!INAMHI) return `<label class="off grp"><input type="checkbox" disabled><span class="dot" style="background:var(--official-line)"></span>INAMHI · datos abiertos<span class="tag" style="color:var(--muted);border-color:var(--line)">no disponible aquí</span></label>`;
+  const d = st.day, wt = wrfTime(d), mes = MESES[validDate(d).getUTCMonth()];
+  const sub = [
+    ['i_est', `Estaciones en tiempo real · lluvia 24 h (${INAMHI.n_con_lluvia} de ${INAMHI.n_transmitiendo})`, true, ''],
+    ['i_wrf', 'Pronóstico WRF del INAMHI · lluvia 24 h', !!wt, st.mode !== 'real' ? 'solo con pronóstico real' : wt ? '' : 'sin WRF para este día'],
+    ['i_cuencas', `Cuencas hidrográficas (${CUENCAS.length})`, true, ''],
+    ['i_normal', `Lluvia normal de ${mes} · 1985–2015`, true, '']];
+  const all = INAMHI_KEYS.every(k => LY[k] || !inamhiOk(k)) && INAMHI_KEYS.some(k => LY[k]);
+  return `<label class="grp"><input type="checkbox" data-g="inamhi" ${all ? 'checked' : ''}><span class="dot" style="background:var(--official-line)"></span>INAMHI · datos abiertos</label>`
+    + sub.map(([k, n, ok, why]) => `<label class="sub ${ok ? '' : 'off'}"><input type="checkbox" data-k="${k}" ${LY[k] && ok ? 'checked' : ''} ${ok ? '' : 'disabled'}>${n}${why ? ` <span class="tag" style="color:var(--muted);border-color:var(--line)">${why}</span>` : ''}</label>`).join('')
+    + rampLegend(LY.i_wrf && wt ? INAMHI.leyendas && INAMHI.leyendas.wrf : null, `WRF ${new Date(wt || 0).toLocaleDateString('es-EC', { day: 'numeric', month: 'short', timeZone: 'UTC' })} · mm en 24 h`)
+    + rampLegend(LY.i_normal ? INAMHI.leyendas && INAMHI.leyendas[mes] : null, `Normal de ${mes} · mm en el mes`)
+    + (LY.i_est ? `<div class="ilegend">${IMM.map(([t, c], i) => `<span><i style="background:${c}"></i>${i ? '≥ ' + t : '0'}${i === IMM.length - 1 ? ' mm' : ''}</span>`).join('')}<span>· actualizado ${new Date(INAMHI.generado).toLocaleString('es-EC', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'America/Guayaquil' })}</span></div>` : '');
 }
 const STORY = [
-  ['Límites oficiales INEC 2024', '24 provincias · 221 cantones · 1.042 parroquias', { fill: 'ninguno', malla: false, floodhub: false, geoglows: false, vias: false }],
-  ['Capa oficial: INAMHI · INOCAR · SNGR', 'Estaciones, radares, mareógrafos y avisos: pendiente de acceso (carta de intención enviada)', {}],
-  ['Pronóstico de lluvia por parroquia', 'ECMWF ENS, 50 escenarios (respaldo de WeatherNext)', { fill: 'lluvia' }],
+  ['Límites oficiales INEC 2024', '24 provincias · 221 cantones · 1.042 parroquias', { fill: 'ninguno', malla: false, floodhub: false, geoglows: false, vias: false, i_est: false, i_wrf: false, i_cuencas: false, i_normal: false }],
+  ['INAMHI · datos abiertos', 'Estaciones en tiempo real, pronóstico WRF, cuencas y normales · INOCAR y SNGR: pendiente de acceso', { i_est: true, i_wrf: true, i_cuencas: true }],
+  ['Pronóstico de lluvia por parroquia', 'ECMWF ENS, 50 escenarios (respaldo de WeatherNext)', { fill: 'lluvia', i_est: false, i_wrf: false, i_cuencas: false }],
   ['Malla nativa 0,25° del modelo', 'Exportable a ArcGIS como GeoJSON, Shapefile y CSV', { malla: true }],
   ['Google Flood Hub', 'Estado de crecida en los puntos de río de Ecuador', { malla: false, floodhub: true }],
   ['GEOGloWS', 'Caudal frente a crecidas de 2, 5 y 20 años', { geoglows: true }],

@@ -298,6 +298,10 @@ def verificacion(): return serve_page('verificacion.html', 'verificacion')
 def verif_data(f): return send_asset('verificacion/data/' + f)
 
 
+@app.get('/inamhi/<path:f>')
+def inamhi_data(f): return send_asset('inamhi/' + f)      # INAMHI stations, refreshed every 3 h by the job
+
+
 @app.get('/data/<path:f>')
 def gis_data(f):
     if not f.endswith(('manifest.json',)): log('download', page='datos-sig', detail={'file': f})

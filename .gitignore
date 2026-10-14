@@ -25,3 +25,5 @@ build/
 dist/
 .pytest_cache/
 .ruff_cache/
+demo/twin/data/inamhi/
+demo/twin/inamhi/

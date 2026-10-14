@@ -13,6 +13,8 @@ for f in ('provincias.json', 'cantones.json'):
         names[ft['properties']['code']] = ft['properties']['name']
 roads_path = DATA / 'web' / 'red_vial_mit.topo.json'          # MIT data: kept out of the public repo
 roads = roads_path.read_text() if roads_path.exists() else 'null'
+basins_path = DATA / 'web' / 'cuencas_inamhi.topo.json'       # INAMHI open data (data/fetch_inamhi.sh)
+basins = basins_path.read_text() if basins_path.exists() else 'null'
 fc_path = HERE / 'pipeline' / 'out' / 'forecast.json'
 real = fc_path.read_text() if fc_path.exists() else 'null'
 if real != 'null' and '"areas"' not in real[:400] and '"areas":' not in real:   # older single-level format
@@ -20,7 +22,7 @@ if real != 'null' and '"areas"' not in real[:400] and '"areas":' not in real:   
 
 page = (HERE / 'twin.template.html').read_text()
 for key, val in (('/*__TOPO__*/', topo), ('/*__NAMES__*/', json.dumps(names, ensure_ascii=False)),
-                 ('/*__ROADS__*/null', roads), ('/*__REAL__*/null', real)):
+                 ('/*__ROADS__*/null', roads), ('/*__CUENCAS__*/null', basins), ('/*__REAL__*/null', real)):
     assert key in page, key
     page = page.replace(key, val)
 (HERE / 'deploy' / 'data').mkdir(parents=True, exist_ok=True)   # the container copies this folder even when there is no forecast yet

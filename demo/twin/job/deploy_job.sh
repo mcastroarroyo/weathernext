@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build and schedule the daily run as a Cloud Run Job, and point the web service at the published files.
 # Usage: GCP_PROJECT_ID=<project> job/deploy_job.sh      (REGION, SERVICE, JOB, SCHEDULE, RUNNER, BUCKET can be overridden)
-# Cost: one ~15 min execution a day at 1 vCPU / 2 GiB fits in Cloud Run's free tier; Cloud Scheduler ~US$0.10/month.
+# Also schedules gde-nino-inamhi (INAMHI station rain every 3 h, ~1 min at 1 vCPU / 512 MiB).
+# Cost: both fit in Cloud Run's free tier; Cloud Scheduler ~US$0.20/month for the two schedules.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${GCP_PROJECT_ID:?set GCP_PROJECT_ID}"; P="$GCP_PROJECT_ID"
@@ -14,7 +15,7 @@ RUNNER="${RUNNER:-ectwin-runner@$P.iam.gserviceaccount.com}"; BUCKET="${BUCKET:-
 STAGE="$(mktemp -d)"; trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/pipeline" "$STAGE/data/geo" "$STAGE/data/web" "$STAGE/deploy"
 cp job/Dockerfile daily.py build_page.py export_gis.py twin.template.html verif.template.html "$STAGE/"
-cp pipeline/pipeline.py pipeline/verify.py pipeline/sources.py pipeline/calibrate.py pipeline/wn2.py pipeline/backfill.py pipeline/requirements.txt "$STAGE/pipeline/"
+cp pipeline/pipeline.py pipeline/verify.py pipeline/sources.py pipeline/calibrate.py pipeline/wn2.py pipeline/backfill.py pipeline/inamhi.py pipeline/requirements.txt "$STAGE/pipeline/"
 cp data/geo/provincias.json data/geo/cantones.json data/geo/parroquias.json "$STAGE/data/geo/"
 cp data/web/*.json "$STAGE/data/web/"
 
@@ -24,11 +25,23 @@ gcloud run jobs deploy "$JOB" --source "$STAGE" --project "$P" --region "$REGION
   --set-env-vars "GCP_PROJECT_ID=$P,TWIN_BUCKET=$BUCKET" --set-secrets FLOOD_API_KEY=floodforecasting-api-key:latest --quiet
 gcloud run jobs add-iam-policy-binding "$JOB" --project "$P" --region "$REGION" --member "serviceAccount:$RUNNER" --role roles/run.invoker --quiet >/dev/null
 
-URI="https://run.googleapis.com/v2/projects/$P/locations/$REGION/jobs/$JOB:run"
-if gcloud scheduler jobs describe "$JOB" --project "$P" --location "$REGION" >/dev/null 2>&1; then verb=update; else verb=create; fi
-gcloud scheduler jobs "$verb" http "$JOB" --project "$P" --location "$REGION" --schedule "$SCHEDULE" --time-zone UTC \
-  --uri "$URI" --http-method POST --oauth-service-account-email "$RUNNER" --attempt-deadline 60s --quiet
+schedule() {   # schedule NAME CRON
+  local uri="https://run.googleapis.com/v2/projects/$P/locations/$REGION/jobs/$1:run" verb=create
+  gcloud scheduler jobs describe "$1" --project "$P" --location "$REGION" >/dev/null 2>&1 && verb=update
+  gcloud scheduler jobs "$verb" http "$1" --project "$P" --location "$REGION" --schedule "$2" --time-zone UTC \
+    --uri "$uri" --http-method POST --oauth-service-account-email "$RUNNER" --attempt-deadline 60s --quiet >/dev/null
+}
+schedule "$JOB" "$SCHEDULE"
+
+# INAMHI open data: same image, small job every 3 h (the API keeps only the last 12 h)
+IJOB="${IJOB:-gde-nino-inamhi}"
+IMAGE="$(gcloud run jobs describe "$JOB" --project "$P" --region "$REGION" --format='value(spec.template.spec.template.spec.containers[0].image)')"
+gcloud run jobs deploy "$IJOB" --image "$IMAGE" --project "$P" --region "$REGION" --service-account "$RUNNER" \
+  --cpu 1 --memory 512Mi --task-timeout 900 --max-retries 1 --labels app=ectwin \
+  --args "pipeline/inamhi.py,--project,$P,--bucket,$BUCKET" --quiet
+gcloud run jobs add-iam-policy-binding "$IJOB" --project "$P" --region "$REGION" --member "serviceAccount:$RUNNER" --role roles/run.invoker --quiet >/dev/null
+schedule "$IJOB" "${ISCHEDULE:-15 */3 * * *}"
 
 # web service: read pages and data from the bucket (no daily redeploys)
 gcloud run services update "$SERVICE" --project "$P" --region "$REGION" --update-env-vars "TWIN_BUCKET=$BUCKET" --quiet >/dev/null
-echo "job $JOB scheduled ($SCHEDULE UTC). Run now: gcloud run jobs execute $JOB --project $P --region $REGION"
+echo "jobs $JOB ($SCHEDULE UTC) and $IJOB (every 3 h) scheduled. Run now: gcloud run jobs execute $JOB --project $P --region $REGION"
