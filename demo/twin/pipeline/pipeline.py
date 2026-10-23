@@ -229,12 +229,31 @@ def river(name, site, lon, lat):
             import time; time.sleep(20 * (attempt + 1))
 
 
+def geoglows_json(path, timeout, **params):
+    """GET a GEOGloWS endpoint; the API answers missing data with HTTP 200 and {"error": ...}, so raise on that."""
+    body = requests.get(f'{GEOGLOWS}/{path}', params=params, timeout=timeout).json()
+    if isinstance(body, dict) and 'error' in body: raise RuntimeError(f'GEOGloWS {path}: {body["error"]}')
+    return body
+
+
+_ens_dates = None
+def ensemble_dates():
+    """Newest-first forecast dates (YYYYMMDD) that GEOGloWS has published; the run of the day appears after our 10:30 UTC job."""
+    global _ens_dates
+    if _ens_dates is None:
+        _ens_dates = list(dict.fromkeys(d[:8] for d in geoglows_json('availabledates', 60, format='json')['dates']))[:3]
+    return _ens_dates
+
+
 def _river(name, site, lon, lat):
     out = []
     if True:
-        rid = requests.get(f'{GEOGLOWS}/getriverid', params={'lat': lat, 'lon': lon}, timeout=60).json()['river_id']
-        ens = requests.get(f'{GEOGLOWS}/forecastensemble/{rid}', params={'format': 'json'}, timeout=120).json()
-        retro = requests.get(f'{GEOGLOWS}/retrospectivedaily/{rid}', params={'format': 'json'}, timeout=180).json()
+        rid = geoglows_json('getriverid', 60, lat=lat, lon=lon)['river_id']
+        for k, date in enumerate(ensemble_dates()):
+            try: ens = geoglows_json(f'forecastensemble/{rid}', 120, format='json', date=date); break
+            except RuntimeError:
+                if k == len(ensemble_dates()) - 1: raise
+        retro = geoglows_json(f'retrospectivedaily/{rid}', 180, format='json')
         # return periods from annual maxima of the 1940–2025 daily simulation (Gumbel, method of moments)
         years = {}
         for t, q in zip(retro['datetime'], retro[str(rid)]):
