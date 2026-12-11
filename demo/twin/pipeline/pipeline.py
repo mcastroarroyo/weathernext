@@ -1,6 +1,7 @@
 """GDE-Niño backup-source pipeline.
 
-ECMWF IFS ENS open data (50 perturbed members, CC BY 4.0) -> daily rain per province, canton and parish (INEC 2024) -> exceedance probabilities.
+ECMWF IFS ENS open data (50 perturbed members, CC BY 4.0), ECMWF AIFS ENS, NOAA GEFS and Google WeatherNext 2 -> daily rain per
+province, canton and parish (INEC 2024) -> exceedance probabilities; the twin shows their equal-weight blend.
 GEOGloWS v2 (52 members, CC BY 4.0) -> daily river flow at demo gauges -> P(Q >= 2/5/20-year flood).
 Google Flood Forecasting API (key from FLOOD_API_KEY or Secret Manager floodforecasting-api-key) -> latest status of every Ecuador gauge.
 Also keeps the native 0.25° grid (ArcGIS-ready export). Writes out/forecast.json (for the demo) and NDJSON rows, and optionally loads them into BigQuery.
@@ -132,24 +133,58 @@ def area_weights(geom, lat, lon):
     return (w / w.sum()).ravel(), int(xs.size)
 
 
-def area_rain(lat, lon, steps, tp):
+def area_series(lat, lon, steps, tp):
+    """Area-weighted daily rain per member: {level: [(properties, series[member, day])]} and the grid cells used."""
     s = {st: k for k, st in enumerate(steps)}
     daily = np.stack([tp[:, s[24 * d]] - tp[:, s[24 * (d - 1)]] for d in range(1, DAYS + 1)], axis=1) * 1000  # mm
     daily = np.clip(daily, 0, None).reshape(daily.shape[0], DAYS, -1)      # [member, day, cell]
     out = {}; used = np.zeros(len(lat) * len(lon), bool)
     for level, fname in LEVELS:
-        gj = json.load(open(GEO / fname)); rows = []
-        for f in gj['features']:
+        out[level] = []
+        for f in json.load(open(GEO / fname))['features']:
             w, n = area_weights(f['geometry'], lat, lon); used |= w > 0
-            series = daily @ w                                   # area-weighted rain per member and day
-            pr = f['properties']
+            out[level].append((f['properties'], daily @ w, n))
+    return out, used.reshape(len(lat), len(lon))
+
+
+def wquantile(x, w, q):
+    """Weighted quantile per day of x[member, day] with member weights w (sum 1)."""
+    i = np.argsort(x, axis=0); xs = np.take_along_axis(x, i, axis=0); ws = w[i]
+    cw = np.cumsum(ws, axis=0) - ws / 2
+    return np.array([np.interp(q, cw[:, d], xs[:, d]) for d in range(x.shape[1])])
+
+
+def summarize(series, weights=None):
+    """Areas in the forecast.json format from area_series output. weights[member] (sum 1) pools several ensembles."""
+    out = {}
+    for level, items in series.items():
+        rows = []
+        for pr, x, n in items:
+            if weights is None: p, med, p90 = {t: (x > t).mean(axis=0) for t in THRESHOLDS}, np.median(x, axis=0), np.percentile(x, 90, axis=0)
+            else: p, med, p90 = {t: weights @ (x > t) for t in THRESHOLDS}, wquantile(x, weights, .5), wquantile(x, weights, .9)
             rows.append({'code': pr['code'], 'name': pr['name'], 'parent': pr.get('canton') or pr.get('prov'), 'samples': n,
-                         'p': {str(t): np.round((series > t).mean(axis=0), 2).tolist() for t in THRESHOLDS},
-                         'med': np.round(np.median(series, axis=0), 1).tolist(),
-                         'p90': np.round(np.percentile(series, 90, axis=0), 1).tolist()})
+                         'p': {str(t): np.round(p[t], 2).tolist() for t in THRESHOLDS},
+                         'med': np.round(med, 1).tolist(), 'p90': np.round(p90, 1).tolist()})
         out[level] = rows
         print(f'{level}: {len(rows)} areas')
-    return out, used.reshape(len(lat), len(lon))
+    return out
+
+
+def blend(series_by_source, names):
+    """Equal-weight pooled ensemble: every source counts the same, whatever its number of members.
+    P(> t) is the mean of the sources' probabilities; median and p90 are weighted quantiles of all members together."""
+    names = [n for n in names if n in series_by_source]
+    srcs = [series_by_source[n] for n in names]
+    pooled = {level: [(pr, np.concatenate([src[level][k][1] for src in srcs]), n_) for k, (pr, _, n_) in enumerate(items)]
+              for level, items in srcs[0].items()}
+    m = [next(iter(src.values()))[0][1].shape[0] for src in srcs]          # members per source
+    w = np.concatenate([np.full(k, 1 / (len(m) * k)) for k in m])
+    return summarize(pooled, w), names
+
+
+def area_rain(lat, lon, steps, tp):
+    series, used = area_series(lat, lon, steps, tp)
+    return summarize(series), used
 
 
 def grid_rain(lat, lon, steps, tp, areas_used):
@@ -294,27 +329,41 @@ def write_area_rows(path, init, areas, source):
 
 
 def extra_sources(init, names):
-    """Other ensembles on the same init, for verification only: area rows -> out/area_exceedance_<source>.ndjson."""
+    """Other ensembles on the same init: area rows -> out/area_exceedance_<source>.ndjson, and their member series for the blend."""
     import sources
+    out = {}
     for name in names:
         try:
             _, lat, lon, steps, tp = sources.SOURCES[name](init, DATA / name)
-            areas, _ = area_rain(lat, lon, steps, tp)
-            write_area_rows(OUT / f'area_exceedance_{name}.ndjson', init, areas, name)
+            out[name], _ = area_series(lat, lon, steps, tp)
+            write_area_rows(OUT / f'area_exceedance_{name}.ndjson', init, summarize(out[name]), name)
         except Exception as e:                       # an extra source must never cost the day's main run
             print(f'{name} skipped: {type(e).__name__}: {e}')
+    return out
 
 
-def write_outputs(init, areas, gauges, grid=None, flood=None):
+# The twin shows the equal-weight blend of every ensemble that arrived (verified best on 26 Oct–5 Dec 2026, see
+# /verificacion). Public GIS exports use only the openly licensed sources (WeatherNext 2 real-time data: internal use).
+BLEND = ['ecmwf_ifs_ens', 'ecmwf_aifs_ens', 'noaa_gefs', 'weathernext_2']
+OPEN = {'ecmwf_ifs_ens', 'ecmwf_aifs_ens', 'noaa_gefs'}
+LABEL = {'ecmwf_ifs_ens': 'ECMWF IFS ENS (50)', 'ecmwf_aifs_ens': 'ECMWF AIFS ENS (50)', 'noaa_gefs': 'NOAA GEFS (31)', 'weathernext_2': 'Google WeatherNext 2 (64)'}
+
+
+def write_outputs(init, areas, gauges, grid=None, flood=None, blend_names=None, ifs_areas=None):
     OUT.mkdir(exist_ok=True)
+    names = blend_names or ['ecmwf_ifs_ens']
+    rain = ('Blend of ' + ', '.join(LABEL[n] for n in names) + ', equal weight per model' if len(names) > 1 else 'ECMWF IFS ENS open data, 50 members, 0.25°') + \
+           '; area-weighted bilinear average. ECMWF and NOAA open data (CC BY 4.0 / public domain)' + ('; Google WeatherNext 2 (internal, non-retrievable use)' if 'weathernext_2' in names else '')
     doc = {'generated': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'init': init.isoformat(),
-           'source_rain': 'ECMWF IFS ENS open data, 50 members, 0.25° (CC BY 4.0); area-weighted bilinear average',
+           'source_rain': rain, 'rain_models': names,
+           'source_grid': 'ECMWF IFS ENS open data, 50 members, 0.25° (CC BY 4.0)',
            'source_rivers': 'GEOGloWS v2, 52 members; return periods: Gumbel on 1940–2025 daily simulation (CC BY 4.0)',
            'source_areas': 'INEC 2024 DPA boundaries via OCHA COD-AB (CC BY-IGO)',
            'thresholds': THRESHOLDS, 'days': DAYS, 'areas': areas, 'gauges': gauges, 'grid': grid, 'floodhub': flood,
            'source_floodhub': 'Google Flood Forecasting API, latest flood status (CC BY 4.0, Google Flood Hub)' if flood else None}
     (OUT / 'forecast.json').write_text(json.dumps(doc, ensure_ascii=False, separators=(',', ':')))
-    write_area_rows(OUT / 'area_exceedance.ndjson', init, areas, 'ecmwf_ifs_ens')
+    write_area_rows(OUT / 'area_exceedance.ndjson', init, ifs_areas or areas, 'ecmwf_ifs_ens')
+    if blend_names and len(blend_names) > 1: write_area_rows(OUT / 'area_exceedance_blend.ndjson', init, areas, 'blend')
     with open(OUT / 'river_forecast.ndjson', 'w') as f:
         for g in [g for g in gauges if not g.get('stale')]:          # stale copies are already in BigQuery
             for d in range(DAYS):
@@ -364,7 +413,9 @@ if __name__ == '__main__':
     a = ap.parse_args()
     if not a.skip_download: download_ens(crop=a.crop)
     init, lat, lon, steps, tp = read_ens()
-    areas, used = area_rain(lat, lon, steps, tp)
+    series = {}
+    series['ecmwf_ifs_ens'], used = area_series(lat, lon, steps, tp)
+    ifs_areas = summarize(series['ecmwf_ifs_ens'])
     grid = grid_rain(lat, lon, steps, tp, used)
     key = flood_api_key(a.bq)
     try: flood = floodhub(key) if key else None
@@ -372,7 +423,11 @@ if __name__ == '__main__':
         print('Flood Hub skipped:', e); flood = None
     prev = OUT / 'prev_forecast.json'
     gauges = rivers(json.loads(prev.read_text()).get('gauges') if prev.exists() else None)
-    write_outputs(init, areas, gauges, grid, flood)
     for f in OUT.glob('area_exceedance_*.ndjson'): f.unlink()
-    extra_sources(init, [x for x in a.sources.split(',') if x])
+    series |= extra_sources(init, [x for x in a.sources.split(',') if x])
+    areas, names = blend(series, BLEND)
+    print('twin rain: blend of', ', '.join(names))
+    write_outputs(init, areas, gauges, grid, flood, names, ifs_areas)
+    pub, pub_names = blend(series, [n for n in BLEND if n in OPEN])    # public GIS export: openly licensed models only
+    (OUT / 'areas_public.json').write_text(json.dumps({'init': init.isoformat(), 'models': pub_names, 'parroquia': pub['parroquia']}, ensure_ascii=False, separators=(',', ':')))
     if a.bq: bq_load(a.bq, init)

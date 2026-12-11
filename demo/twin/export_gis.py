@@ -2,7 +2,8 @@
 
 GeoJSON (ArcGIS Online: Add layer from URL), zipped Shapefile and CSV for:
   ecmwf_malla_025   native 0.25° ECMWF ENS cells: P(>20 mm) and P(>50 mm) and median rain per day
-  parroquias_lluvia INEC 2024 parishes: the same attributes, area-weighted
+  parroquias_lluvia INEC 2024 parishes: the same attributes, area-weighted, from the blend of the openly licensed
+                    ensembles (ECMWF IFS ENS, ECMWF AIFS ENS, NOAA GEFS); WeatherNext 2 is never exported
   floodhub_puntos   Google Flood Hub gauges with their latest flood status
   geoglows_estaciones GEOGloWS demo stations with 2/5/20-year floods and daily median flow
 MIT road data is never exported (not authorised for redistribution).
@@ -88,8 +89,11 @@ def main():
         files['ecmwf_malla_025'] = write('ecmwf_malla_025', feats, rows)
 
     parr_geo = HERE / 'data' / 'web' / 'parroquias_export.json'
-    if parr_geo.exists() and fc.get('areas'):
-        byc = {r['code']: r for r in fc['areas']['parroquia']}
+    pub_path = HERE / 'pipeline' / 'out' / 'areas_public.json'       # openly licensed models only (never WeatherNext real-time data)
+    pub = json.loads(pub_path.read_text()) if pub_path.exists() else None
+    if pub and pub['init'] != init: pub = None
+    if parr_geo.exists() and pub:
+        byc = {r['code']: r for r in pub['parroquia']}
         feats, rows = [], []
         for f in json.loads(parr_geo.read_text())['features']:
             r = byc.get(f['properties']['code'])
@@ -113,7 +117,7 @@ def main():
 
     manifest = {'generated': fc['generated'], 'init': init, 'crs': 'EPSG:4326 (WGS84)',
                 'attributes': 'pXX_dNN = probabilidad (0–1) de lluvia > XX mm en el día NN; med_dNN = mediana en mm; q_dNN = caudal mediano m³/s',
-                'sources': {'lluvia': fc.get('source_rain'), 'rios': fc.get('source_rivers'), 'floodhub': fc.get('source_floodhub'), 'limites': fc.get('source_areas')},
+                'sources': {'malla': fc.get('source_grid') or fc.get('source_rain'), 'lluvia_parroquias': ('Mezcla con igual peso de ' + ', '.join(pub['models']) + '; datos abiertos ECMWF (CC BY 4.0) y NOAA (dominio público)') if pub else None, 'rios': fc.get('source_rivers'), 'floodhub': fc.get('source_floodhub'), 'limites': fc.get('source_areas')},
                 'aviso': 'Pronóstico experimental de apoyo a la decisión. No es información oficial; prevalecen los avisos de la SNGR y el INAMHI.',
                 'layers': files}
     (OUT / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=1))
@@ -122,7 +126,8 @@ def main():
         'ArcGIS Online / Map Viewer: Agregar capa > Agregar capa desde URL > GeoJSON > pegar la URL del archivo .geojson.\n'
         'ArcGIS Pro / QGIS: descargar el .zip (Shapefile) o el .csv (campos lat, lon) y agregarlo al mapa.\n'
         'Atributos: pXX_dNN = probabilidad (0-1) de lluvia > XX mm en el día NN del pronóstico; med_dNN = mediana (mm).\n'
-        'Fuentes: ECMWF Open Data y GEOGloWS (CC BY 4.0); Google Flood Hub (CC BY 4.0); límites INEC 2024 vía OCHA COD-AB (CC BY-IGO).\n'
+        'Lluvia por parroquia: mezcla con igual peso de ECMWF IFS ENS, ECMWF AIFS ENS y NOAA GEFS; malla 0,25°: ECMWF IFS ENS.\n'
+        'Fuentes: ECMWF Open Data y GEOGloWS (CC BY 4.0), NOAA GEFS (dominio público); Google Flood Hub (CC BY 4.0); límites INEC 2024 vía OCHA COD-AB (CC BY-IGO).\n'
         'Aviso: pronóstico experimental; no es información oficial. Prevalecen los avisos de la SNGR y el INAMHI.\n', encoding='utf-8')
     print('GIS exports:', ', '.join(f'{k} ({len(v)} files)' for k, v in files.items()))
 

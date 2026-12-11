@@ -44,7 +44,9 @@ runs = json.loads(vpath.read_text())['runs'] if vpath.exists() else []
 index = []
 for r in runs:
     src = r.get('source', 'ecmwf_ifs_ens'); fname = f"{src}_{r['init'].replace(':', '')}.json"
-    (vdir / fname).write_text(json.dumps(r, ensure_ascii=False, separators=(',', ':')))
+    full = HERE / 'pipeline' / 'out' / 'verif_runs' / fname      # recomputed today (with parishes); reused runs are already published
+    if full.exists(): (vdir / fname).write_bytes(full.read_bytes())
+    elif 'areas' in r['levels'].get('parroquia', {}): (vdir / fname).write_text(json.dumps(r, ensure_ascii=False, separators=(',', ':')))
     index.append({'init': r['init'], 'source': src, 'leads': r['leads'], 'file': fname, 'calibrated': bool(r['levels']['canton'].get('calibrated', {}).get('active'))})
 (vdir / 'index.json').write_text(json.dumps({'runs': index, 'gate': json.loads(vpath.read_text()).get('gate', {}) if vpath.exists() else {}}, ensure_ascii=False))
 twin_css = (HERE / 'twin.template.html').read_text()

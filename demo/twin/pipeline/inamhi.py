@@ -5,6 +5,9 @@
 The API only returns the last 12 hours, so this runs every 3 hours (Cloud Run Job gde-nino-inamhi): every reading is
 appended to ectwin_commons.inamhi_lluvia_horaria (duplicates removed when reading) and the stations with their 1/3/12/24 h
 rain go to gs://<BUCKET>/twin/inamhi/estaciones.json, which the twin reads. Source: INAMHI, https://apis.inamhi.gob.ec
+Once a day it also reads the daily rain of every operating weather station, manual ones included (datos/diarios, up to
+90 days back), into ectwin_commons.inamhi_lluvia_diaria: the ground truth for verifying the forecasts.
+Field names follow the API as of December 2026 (valor_1h; the older 1h is still accepted).
 """
 import argparse, concurrent.futures as cf, datetime as dt, json, pathlib, time
 import requests
@@ -13,6 +16,8 @@ API = 'https://apis.inamhi.gob.ec/api/v1'
 RAIN = '017140801h'                  # hourly precipitation (mm)
 OUT = pathlib.Path(__file__).parent / 'out'
 SCHEMA = 'fetched_at:TIMESTAMP,id_estacion:INTEGER,codigo:STRING,obs_time:TIMESTAMP,rain_mm:FLOAT,quality:INTEGER'
+DAILY = '017140801d'                 # daily precipitation (mm)
+DSCHEMA = 'fetched_at:TIMESTAMP,id_estacion:INTEGER,codigo:STRING,obs_date:DATE,rain_mm:FLOAT,quality:INTEGER,raw:STRING'
 
 
 def get(path, params, tries=3):
@@ -51,8 +56,40 @@ def legend(layer):
         print('legend', layer, type(e).__name__); return []
 
 
-def stations():
-    return [s for s in get('estaciones', {'captores': '*'})['datos'] if s['estado_transmision'] == 'TRANSMITIENDO']
+def all_stations():
+    return get('estaciones', {'captores': '*'})['datos']
+
+
+def value(d, *keys):
+    """First present value among the API's field names (they changed in Nov 2026: 1h -> valor_1h)."""
+    for k in keys:
+        if d.get(k) is not None: return d[k]
+    return None
+
+
+def daily_rain(bq, table, catalogue, now):
+    """Daily rain of operating weather stations, once a day (when the newest fetch is older than 20 h)."""
+    from google.cloud import bigquery
+    try: last = list(bq.query(f'SELECT MAX(fetched_at) t FROM `{table}`').result())[0].t
+    except Exception: last = None                                 # table not created yet
+    if last and (now - last).total_seconds() < 20 * 3600: return
+    days = 15 if last else 90                                     # first fill: as far back as the API allows
+    st = [s for s in catalogue if s['categoria'] != 'HIDROLOGICA' and s['estado_estacion'] in ('OPERATIVA', 'PARCIALMENTE OPERATIVA')]
+    probe = get('datos/diarios', {'id_estacion': st[0]['id_estacion'], 'nemonico': DAILY, 'dias': days}) if st else {}
+    if probe.get('status') == 'error':
+        print('INAMHI daily data unavailable:', probe.get('code'), probe.get('message')); return
+    def one(s):
+        try: return s, get('datos/diarios', {'id_estacion': s['id_estacion'], 'nemonico': DAILY, 'dias': days}).get('datos') or []
+        except Exception: return s, []
+    with cf.ThreadPoolExecutor(4) as ex: res = list(ex.map(one, st))
+    rows = [{'fetched_at': now.isoformat(), 'id_estacion': s['id_estacion'], 'codigo': s['codigo'], 'obs_date': str(d.get('fecha_toma_dato', ''))[:10],
+             'rain_mm': value(d, 'valor_1d', 'valor_24h', 'valor_diario', 'valor', '1d'), 'quality': value(d, 'nivel_calidad_1d', 'nivel_calidad', 'nivel_calidad_24h'),
+             'raw': json.dumps(d, ensure_ascii=False)} for s, ds in res for d in ds if d.get('fecha_toma_dato')]
+    print(f'INAMHI daily: {len(st)} operating weather stations, {sum(1 for _, d in res if d)} with data, {len(rows)} station-days ({days} days back)')
+    if rows:
+        cfg = bigquery.LoadJobConfig(source_format='NEWLINE_DELIMITED_JSON', write_disposition='WRITE_APPEND',
+                                     schema=[bigquery.SchemaField(*c.split(':')) for c in DSCHEMA.split(',')])
+        bq.load_table_from_json(rows, table, job_config=cfg).result()
 
 
 def hourly(s):
@@ -65,10 +102,11 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument('--project', required=True); ap.add_argument('--bucket'); a = ap.parse_args()
     from google.cloud import bigquery
     now = dt.datetime.now(dt.timezone.utc)
-    st = stations()
+    catalogue = all_stations()
+    st = [s for s in catalogue if s['estado_transmision'] == 'TRANSMITIENDO']
     with cf.ThreadPoolExecutor(6) as ex: res = list(ex.map(hourly, st))      # gentle on the INAMHI server
     rows = [{'fetched_at': now.isoformat(), 'id_estacion': s['id_estacion'], 'codigo': s['codigo'], 'obs_time': d['fecha_toma_dato'],
-             'rain_mm': d.get('1h'), 'quality': d.get('nivel_calidad_1h')} for s, ds in res if ds for d in ds if d.get('1h') is not None]
+             'rain_mm': value(d, 'valor_1h', '1h'), 'quality': d.get('nivel_calidad_1h')} for s, ds in res if ds for d in ds if value(d, 'valor_1h', '1h') is not None]
     print(f'INAMHI: {len({x["codigo"] for x in st})} stations transmitting ({len(st)} ids), {sum(1 for _, d in res if d)} with rain data, {len(rows)} hourly readings')
 
     bq = bigquery.Client(project=a.project); table = f'{a.project}.ectwin_commons.inamhi_lluvia_horaria'
@@ -106,6 +144,8 @@ def main():
         from google.cloud import storage
         b = storage.Client(project=a.project).bucket(a.bucket).blob('twin/inamhi/estaciones.json'); b.cache_control = 'no-cache'
         b.upload_from_filename(p, content_type='application/json')
+    try: daily_rain(bq, f'{a.project}.ectwin_commons.inamhi_lluvia_diaria', catalogue, now)
+    except Exception as e: print('INAMHI daily skipped:', type(e).__name__, e)     # never costs the hourly layer
     wet = sorted([o for o in out if o.get('r24')], key=lambda o: -o['r24'])[:5]
     print(f"published {doc['n_con_lluvia']} stations · wettest 24 h: " + ', '.join(f"{o['nombre']} {o['r24']} mm" for o in wet))
 

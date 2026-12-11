@@ -218,7 +218,7 @@ details.legal p { margin: 8px 0 0; max-width: 110ch; }
       <p><b>Herramienta experimental de apoyo a la decisión.</b> Los pronósticos, probabilidades, niveles de riesgo e indicadores de esta página se generan automáticamente a partir de modelos y datos de terceros. No constituyen alertas, avisos ni información oficial y no reemplazan los comunicados de la Secretaría Nacional de Gestión de Riesgos (SNGR), del INAMHI ni de ninguna otra autoridad competente. Ante una emergencia, siga siempre las instrucciones oficiales y llame al ECU 911.</p>
       <p><b>Sin garantía.</b> La información se ofrece «tal cual», puede contener errores, omisiones o retrasos y puede no reflejar las condiciones reales. Wursta y sus socios no garantizan su exactitud, integridad ni disponibilidad, y no se responsabilizan por decisiones, acciones u omisiones basadas en ella. Toda decisión que afecte a personas o bienes debe ser validada por personal técnico competente de la institución responsable.</p>
       <p><b>Desarrollo asistido por inteligencia artificial.</b> Esta aplicación fue construida y es mantenida con asistencia de inteligencia artificial (Claude Code, de Anthropic) dentro de un entorno controlado en Google Cloud, bajo supervisión humana. El código, los cálculos y los textos pueden contener errores propios de herramientas automatizadas.</p>
-      <p><b>Fuentes y licencias.</b> Lluvia: ECMWF Open Data (CC BY 4.0). Caudales: GEOGloWS (CC BY 4.0). Estado de crecidas: Google Flood Hub (CC BY 4.0). Límites territoriales: INEC 2024 vía OCHA COD-AB (CC BY-IGO). Red Vial Estatal: Ministerio de Infraestructura y Tecnología (MIT), agosto 2026, usada con fines de demostración. Vulnerabilidad, población por área, reparto parroquial y llamadas del ECU 911 son estimaciones de demostración.</p>
+      <p><b>Fuentes y licencias.</b> Lluvia: mezcla de ECMWF Open Data IFS y AIFS (CC BY 4.0), NOAA GEFS (dominio público) y Google WeatherNext 2 (uso interno, no descargable); la malla 0,25° y las capas descargables usan solo datos abiertos. Caudales: GEOGloWS (CC BY 4.0). Estado de crecidas: Google Flood Hub (CC BY 4.0). Límites territoriales: INEC 2024 vía OCHA COD-AB (CC BY-IGO). Red Vial Estatal: Ministerio de Infraestructura y Tecnología (MIT), agosto 2026, usada con fines de demostración. Vulnerabilidad, población por área, reparto parroquial y llamadas del ECU 911 son estimaciones de demostración.</p>
     </details>
     <div><b>Cómo se construye en producción:</b> WeatherNext 3 y 2 (0–15 días), GloFAS y la API de Google Flood Forecasting (caudales), C3S/NMME (estacional), CHIRPS y estaciones del INAMHI (verificación). Cada institución guarda su trabajo en su propio proyecto de Google Cloud.</div>
   </footer>
@@ -231,7 +231,11 @@ const TOPO = /*__TOPO__*/;            // INEC 2024 parishes (cantons and provinc
 const NAMES = /*__NAMES__*/;          // { code: name } for provinces and cantons
 const ROADS_T = /*__ROADS__*/null;
 const CUENCAS_T = /*__CUENCAS__*/null;   // INAMHI hydrographic basins (open data)    // MIT Red Vial Estatal (tagged with parish/canton/province)
-const REAL = /*__REAL__*/null;        // pipeline output: ECMWF ENS per area + GEOGloWS gauges
+const REAL = /*__REAL__*/null;        // pipeline output: blended rain ensembles per area + GEOGloWS gauges
+const MODEL_ES = { ecmwf_ifs_ens: 'ECMWF IFS', ecmwf_aifs_ens: 'ECMWF AIFS (IA)', noaa_gefs: 'NOAA GEFS', weathernext_2: 'Google WeatherNext 2 (IA)' };
+const RAIN_MODELS = REAL && REAL.rain_models ? REAL.rain_models : ['ecmwf_ifs_ens'];
+const RAIN_SHORT = RAIN_MODELS.length > 1 ? `mezcla de ${RAIN_MODELS.length} modelos` : 'ECMWF';
+const RAIN_LONG = RAIN_MODELS.length > 1 ? `Mezcla con igual peso de ${RAIN_MODELS.map(m => MODEL_ES[m] || m).join(', ')}` : 'ECMWF IFS ENS · 50 escenarios';
 const REALA = REAL ? Object.fromEntries(Object.entries(REAL.areas).map(([lv, rows]) => [lv, new Map(rows.map(r => [r.code, r]))])) : null;
 const REALG = REAL ? new Map(REAL.gauges.map(g => [g.name, g])) : null;
 
@@ -535,7 +539,7 @@ function renderKPIs() {
     ['Red vial MIT en riesgo', fmt.format(Math.round(rsum.crit)) + ' km', `de ${fmt.format(Math.round(rsum.tot))} km en el área`],
     ['Pico de llamadas ECU 911', fmt.format(Math.round(peak)) + '/día', `día ${peakDay} · +${Math.round((peak / base0 - 1) * 100)} % (estimado)`],
     ['Estaciones sobre Q5', `${hot} de ${GAUGES.length}`, 'caudal mediano > crecida de 5 años'],
-    st.mode === 'real' ? ['Fuente', 'ECMWF ENS', 'corrida ' + runLabel()] : ['Escenario', S().name, 'ONI ' + S().oni.toFixed(1) + ' °C'] ]
+    st.mode === 'real' ? ['Fuente', RAIN_SHORT, 'corrida ' + runLabel()] : ['Escenario', S().name, 'ONI ' + S().oni.toFixed(1) + ' °C'] ]
     .map(([l, v, s]) => `<div class="kpi"><span class="label">${l}</span><span class="v">${v}</span><span class="s">${s}</span></div>`).join('');
 }
 
@@ -546,7 +550,7 @@ function unitList(units, d, onclick = true) {
 }
 function unitFacts(u, d) {
   const c = cell(u, d), ps = d3.range(1, 16).map(k => cell(u, k).p);
-  const res = u.level === 'parroquia' ? '<p class="note">La lluvia de ECMWF tiene celdas de 0,25° (~28 km): el valor parroquial es un promedio interpolado y no captura tormentas locales.</p>' : '';
+  const res = u.level === 'parroquia' ? '<p class="note">Los modelos de lluvia tienen celdas de 0,25° a 0,5° (28–55 km): el valor parroquial es un promedio interpolado y no captura tormentas locales.</p>' : '';
   return `<dl class="facts" style="margin:10px 0">
       <dt>P(lluvia &gt; ${st.thr} mm en 24 h)</dt><dd>${Math.round(c.p * 100)} %</dd>
       <dt>Lluvia esperada (mediana · p90)</dt><dd>${Math.round(c.mean)} · ${Math.round(c.p90)} mm</dd>
@@ -610,7 +614,7 @@ function renderBrief() {
   const share = worst && worst.tot ? worst.crit / worst.tot : 0;
   const pYes = Math.min(.97, Math.max(.03, share * 1.3 + (sf() - .5) * .35));
   const verdict = pYes > .7 ? ['Sí', 'var(--r3)'] : pYes >= .3 ? ['Revisión humana', 'var(--r2)'] : ['No', 'var(--r1)'];
-  const src = st.mode === 'real' ? `Con el pronóstico real de ECMWF (corrida ${runLabel()}) y un umbral de ${st.thr} mm` : `Con un escenario <b>${S().name.toLowerCase()}</b>`;
+  const src = st.mode === 'real' ? `Con el pronóstico real (${RAIN_SHORT}, corrida ${runLabel()}) y un umbral de ${st.thr} mm` : `Con un escenario <b>${S().name.toLowerCase()}</b>`;
   document.getElementById('brief').innerHTML = `
     <div class="row"><h3 style="font-size:18px">Resumen para decisión · ${areaName()}</h3><span class="note">${fmtDate(d)}</span></div>
     <p style="margin:8px 0">${src}, el día ${d} hay <b>${n34} de ${cs.length} cantones en nivel 3–4</b> y unas <b>${big(exp)} personas</b> expuestas (estimación). Mayor riesgo: <b>${topC.join(', ')}</b>. El máximo llega el <b>día ${peakDay}</b> (${fmtDate(peakDay)}).${worst ? ` En la Red Vial Estatal, la vía más comprometida es la <b>${worst.code}</b>: ${fmt.format(Math.round(worst.crit))} de ${fmt.format(Math.round(worst.tot))} km en nivel 3–4.` : ''}</p>
@@ -635,8 +639,8 @@ function renderCrumbs() {
 function render() {
   const real = st.mode === 'real';
   document.getElementById('scnctl').hidden = real; document.getElementById('anactl').hidden = real;
-  document.getElementById('badge').textContent = real ? 'PRONÓSTICO REAL ECMWF · experimental, no oficial' : 'DATOS DE DEMOSTRACIÓN · no es un pronóstico real';
-  document.getElementById('srcnote').textContent = real ? `ECMWF IFS ENS · 50 escenarios · corrida ${runLabel()} · ríos GEOGloWS` : 'Escenario simulado para explorar «¿qué pasa si?»';
+  document.getElementById('badge').textContent = real ? 'PRONÓSTICO REAL · experimental, no oficial' : 'DATOS DE DEMOSTRACIÓN · no es un pronóstico real';
+  document.getElementById('srcnote').textContent = real ? `${RAIN_LONG} · corrida ${runLabel()} · ríos GEOGloWS` : 'Escenario simulado para explorar «¿qué pasa si?»';
   document.querySelectorAll('#src button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === st.mode));
   document.getElementById('oni').textContent = '+' + S().oni.toFixed(1) + ' °C';
   document.getElementById('analogs').textContent = S().analog;
@@ -656,7 +660,7 @@ function render() {
 // ---------- layers ----------
 function renderLayers() {
   const real = st.mode === 'real', nfh = FH.length, nver = FH.filter(g => g.verified).length;
-  const fills = [['riesgo', 'Nivel de riesgo (combinado)'], ['lluvia', `Lluvia: P(&gt;${st.thr} mm) · ECMWF`], ['ninguno', 'Solo límites INEC 2024']];
+  const fills = [['riesgo', 'Nivel de riesgo (combinado)'], ['lluvia', `Lluvia: P(&gt;${st.thr} mm) · ${RAIN_SHORT}`], ['ninguno', 'Solo límites INEC 2024']];
   const ov = [
     ['malla', 'Malla ECMWF 0,25° · exportable a ArcGIS', real && REAL && REAL.grid, real ? '' : 'solo con pronóstico real', 'var(--b3)'],
     ['floodhub', `Google Flood Hub · ${fmt.format(nfh)} puntos de río (${nver} verificados)`, nfh > 0, '', 'var(--fh0)'],
@@ -700,7 +704,7 @@ function inamhiPanel() {
 const STORY = [
   ['Límites oficiales INEC 2024', '24 provincias · 221 cantones · 1.042 parroquias', { fill: 'ninguno', malla: false, floodhub: false, geoglows: false, vias: false, i_est: false, i_wrf: false, i_cuencas: false, i_normal: false }],
   ['INAMHI · datos abiertos', 'Estaciones en tiempo real, pronóstico WRF, cuencas y normales · INOCAR y SNGR: pendiente de acceso', { i_est: true, i_wrf: true, i_cuencas: true }],
-  ['Pronóstico de lluvia por parroquia', 'ECMWF ENS, 50 escenarios (respaldo de WeatherNext)', { fill: 'lluvia', i_est: false, i_wrf: false, i_cuencas: false }],
+  ['Pronóstico de lluvia por parroquia', 'Mezcla de modelos globales: ECMWF IFS y AIFS, NOAA GEFS y Google WeatherNext 2', { fill: 'lluvia', i_est: false, i_wrf: false, i_cuencas: false }],
   ['Malla nativa 0,25° del modelo', 'Exportable a ArcGIS como GeoJSON, Shapefile y CSV', { malla: true }],
   ['Google Flood Hub', 'Estado de crecida en los puntos de río de Ecuador', { malla: false, floodhub: true }],
   ['GEOGloWS', 'Caudal frente a crecidas de 2, 5 y 20 años', { geoglows: true }],

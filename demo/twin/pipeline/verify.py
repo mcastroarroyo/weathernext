@@ -2,15 +2,15 @@
 
   .venv/bin/python verify.py --project <PROJECT> [--init 2026-10-01T12:00] [--reuse previous/verification.json]
 
-Forecast windows run 12Z->12Z from the 12Z run; CHIRPS days are UTC calendar days, so the observed window
-for lead d is approximated as 0.5 * CHIRPS(init day + d - 1) + 0.5 * CHIRPS(init day + d).
+CHIRPS days are UTC calendar days. A 00Z run's lead d is exactly the UTC day init + d - 1; a 12Z run's window (12Z->12Z)
+is approximated as 0.5 * CHIRPS(init day + d - 1) + 0.5 * CHIRPS(init day + d).
 Scores per level (canton, parroquia) and threshold: Brier score and skill vs the sample base rate, reliability,
 hits / misses / false alarms at P >= 0.5, and bias / MAE / correlation of the forecast median vs observed rain.
-Every source in area_exceedance is verified (ECMWF IFS ENS, AIFS ENS, NOAA GEFS). Each run also gets a shadow calibration
+Every source in area_exceedance is verified (ECMWF IFS ENS, AIFS ENS, NOAA GEFS, WeatherNext 2 and their blend). Each run also gets a shadow calibration
 (calibrate.py) fitted only on pairs observed before it was issued, so its scores are out of sample.
 """
-import argparse, datetime as dt, functools, json, pathlib
-import numpy as np, rasterio
+import argparse, datetime as dt, functools, json, pathlib, tempfile, time
+import numpy as np, rasterio, requests
 from rasterio.windows import from_bounds
 from pipeline import inside, GEO, OUT, LAT_N, LAT_S, LON_W, LON_E
 import calibrate
@@ -18,6 +18,20 @@ import calibrate
 CHIRPS = 'https://data.chc.ucsb.edu/products/CHIRPS/v3.0/daily/prelim/sat/{y}/chirps-v3.0.prelim.{y}.{m:02d}.{d:02d}.tif'
 CACHE = pathlib.Path(__file__).parent / 'data' / 'chirps'
 THRS = [20, 30, 50]
+WINDOW = 'v2'                                       # observation windows: v2 = exact UTC day for 00Z runs (v1 used the 12Z approximation)
+RUNS_DIR = OUT / 'verif_runs'                       # full per-run results (with parishes) for the page; verification.json keeps cantons only
+
+
+class NotYet(Exception): pass
+_missing = set()
+
+
+def valid_days(t0, L):
+    """UTC days (and weights) that make up lead L of a run issued at t0."""
+    d = t0.date() + dt.timedelta(days=L - 1)
+    return [(d, 1.0)] if t0.hour == 0 else [(d, .5), (d + dt.timedelta(days=1), .5)]
+
+
 BINS = [0, .1, .3, .5, .7, 1.0001]
 
 
@@ -25,10 +39,22 @@ def chirps_day(day):
     CACHE.mkdir(parents=True, exist_ok=True)
     f = CACHE / f'{day:%Y%m%d}.npy'
     if f.exists(): return np.load(f)
-    with rasterio.open('/vsicurl/' + CHIRPS.format(y=day.year, m=day.month, d=day.day)) as r:
-        w = from_bounds(LON_W, LAT_S, LON_E, LAT_N, r.transform)
-        a = r.read(1, window=w).astype('float32'); a[a < 0] = np.nan
-        tr = r.window_transform(w)
+    if day in _missing: raise NotYet(day)            # already asked in this run
+    url = CHIRPS.format(y=day.year, m=day.month, d=day.day)
+    for k in range(5):                                # one plain download per day; back off when the server rate-limits
+        try: r = requests.get(url, timeout=180)
+        except requests.RequestException:
+            if k == 4: raise
+            time.sleep(20 * (k + 1)); continue
+        if r.status_code == 404: _missing.add(day); raise NotYet(day)
+        if r.status_code in (429, 500, 502, 503, 504) and k < 4: time.sleep(int(r.headers.get('Retry-After') or 0) or 20 * (k + 1)); continue
+        r.raise_for_status(); break
+    with tempfile.NamedTemporaryFile(suffix='.tif') as tmp:
+        tmp.write(r.content); tmp.flush()
+        with rasterio.open(tmp.name) as src:
+            w = from_bounds(LON_W, LAT_S, LON_E, LAT_N, src.transform)
+            a = src.read(1, window=w).astype('float32'); a[a < 0] = np.nan
+            tr = src.window_transform(w)
     np.save(f, a); np.save(CACHE / 'transform.npy', np.array(tr)[:6])
     return a
 
@@ -78,7 +104,9 @@ def main():
     done = {}
     if a.reuse and pathlib.Path(a.reuse).exists():
         done = {(r['init'], r.get('source', 'ecmwf_ifs_ens')): r for r in json.loads(pathlib.Path(a.reuse).read_text())['runs']
-                if len(r['leads']) == 15 and r['levels']['canton'].get('calibrated', {}).get('cut') == calibrate.CUT}
+                if len(r['leads']) == 15 and r.get('window') == WINDOW and r['levels']['canton'].get('calibrated', {}).get('cut') == calibrate.CUT}
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    for f in RUNS_DIR.glob('*.json'): f.unlink()
     runs, models, gates = [], {}, {}
     for source in sorted({s for _, s in todo}):
         mine = []
@@ -86,7 +114,10 @@ def main():
             r = done.get((init, source))
             if not r:
                 r = verify_run(a.project, init, source)
-                if r: calibrate_run(r, mine)
+                if r:
+                    calibrate_run(r, mine)
+                    (RUNS_DIR / run_file(r)).write_text(json.dumps(r, ensure_ascii=False, separators=(',', ':')))
+                    r['levels']['parroquia'].pop('areas', None)     # parish pairs live only in the per-run file
             if r: mine.append(r)
         runs += mine
         today = dt.datetime.now(dt.timezone.utc).date()
@@ -97,6 +128,9 @@ def main():
     (OUT / 'verification.json').write_text(json.dumps({'generated': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'runs': runs[::-1],
                                                        'calibration': models, 'gate': gates}, ensure_ascii=False, separators=(',', ':')))
     print('wrote', OUT / 'verification.json', f'({len(runs)} runs)')
+
+
+def run_file(r): return f"{r['source']}_{r['init'].replace(':', '')}.json"
 
 
 def gate(runs):
@@ -127,8 +161,8 @@ def train_pairs(runs, until):
     """Canton pairs whose valid day was already observed by `until` (CHIRPS arrives ~2 days late)."""
     out = []
     for r in runs:
-        d0 = dt.date.fromisoformat(r['init'][:10])
-        out += [x for x in r['levels']['canton']['areas'] if d0 + dt.timedelta(days=x['lead']) <= until]
+        t0 = dt.datetime.fromisoformat(r['init'])
+        out += [x for x in r['levels']['canton']['areas'] if valid_days(t0, x['lead'])[-1][0] <= until]
     return out
 
 
@@ -147,22 +181,23 @@ def calibrate_run(result, earlier):
 
 def verify_run(project, init, source='ecmwf_ifs_ens'):
     t0 = dt.datetime.fromisoformat(init)
-    # observed days available
-    days, d = [], t0.date()
-    while d <= t0.date() + dt.timedelta(days=15):
-        try: chirps_day(d); days.append(d); d += dt.timedelta(days=1)
-        except Exception: break
-    if len(days) < 2: print(f'{source} {init}Z: no observed days yet'); return None
-    leads = [L for L in range(1, 16) if t0.date() + dt.timedelta(days=L) in days]
+    # leads whose observed days are all published (stop at the first missing day)
+    leads = []
+    for L in range(1, 16):
+        try: [chirps_day(d) for d, _ in valid_days(t0, L)]
+        except NotYet: break
+        except Exception as e: print(f'CHIRPS unavailable for lead {L}: {type(e).__name__}: {e}'); break
+        leads.append(L)
     if not leads: print(f'{source} {init}Z: no observed days yet'); return None
-    print(f'{source} {init}Z · CHIRPS days {days[0]}–{days[-1]} · verifiable leads {leads}')
-    obs = {L: .5 * chirps_day(t0.date() + dt.timedelta(days=L - 1)) + .5 * chirps_day(t0.date() + dt.timedelta(days=L)) for L in leads}
+    print(f'{source} {init}Z · verifiable leads {leads[0]}–{leads[-1]}')
+    obs = {L: sum(w * chirps_day(d) for d, w in valid_days(t0, L)) for L in leads}
     shape = tuple(next(iter(obs.values())).shape)
     rows = bq(project, f'SELECT level, dpa_code, name, lead_day, threshold_mm, probability, median_mm FROM ectwin_commons.area_exceedance '
                          f'WHERE init_time = TIMESTAMP("{init}:00+00") AND source = "{source}" AND level IN ("canton","parroquia") AND lead_day <= {max(leads)} AND threshold_mm IN (20,30,50)')
     fc = {}
     for r in rows: fc[(r['level'], r['dpa_code'], int(r['lead_day']), int(r['threshold_mm']))] = (float(r['probability']), float(r['median_mm']), r['name'])
-    result = {'init': init, 'source': source, 'observed': 'CHIRPS v3 preliminary daily (0.05°), 12Z windows approximated from two UTC days', 'leads': leads, 'levels': {}}
+    result = {'init': init, 'source': source, 'window': WINDOW, 'leads': leads, 'levels': {},
+              'observed': 'CHIRPS v3 preliminary daily (0.05°); 00Z runs: lead d = UTC day init + d − 1' + ('' if t0.hour == 0 else '; 12Z windows approximated from two UTC days')}
     for level, gfile in (('canton', 'cantones.json'), ('parroquia', 'parroquias.json')):
         masks = area_masks(gfile, shape)
         P = {t: [] for t in THRS}; O, M, worst, per_area = [], [], [], []
@@ -181,7 +216,7 @@ def verify_run(project, init, source='ecmwf_ifs_ens'):
                        'mae_mm': round(float(np.abs(M - O).mean()), 2), 'corr': round(float(np.corrcoef(M, O)[0, 1]), 3)},
             'by_threshold': [scores(np.array(P[t]), O, M, t) for t in THRS],
             'big_misses': sorted(worst, key=lambda w: -w['obs_mm'])[:10],
-            'by_lead': [dict(lead=L, valid=str(t0.date() + dt.timedelta(days=L)), **{k: v for k, v in scores(np.array([r['p20'] for r in per_area if r['lead'] == L]), np.array([r['obs'] for r in per_area if r['lead'] == L]), None, 20).items() if k != 'reliability'},
+            'by_lead': [dict(lead=L, valid=str(valid_days(t0, L)[0][0] if t0.hour == 0 else valid_days(t0, L)[1][0]), **{k: v for k, v in scores(np.array([r['p20'] for r in per_area if r['lead'] == L]), np.array([r['obs'] for r in per_area if r['lead'] == L]), None, 20).items() if k != 'reliability'},
                              obs_mean_mm=round(float(np.mean([r['obs'] for r in per_area if r['lead'] == L])), 2), fc_median_mean_mm=round(float(np.mean([r['med'] for r in per_area if r['lead'] == L])), 2)) for L in leads],
             'areas': per_area}
     for lv, v in result['levels'].items():

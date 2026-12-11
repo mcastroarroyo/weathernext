@@ -21,7 +21,7 @@ cp data/web/*.json "$STAGE/data/web/"
 
 gcloud secrets add-iam-policy-binding floodforecasting-api-key --project "$P" --member "serviceAccount:$RUNNER" --role roles/secretmanager.secretAccessor --quiet >/dev/null
 gcloud run jobs deploy "$JOB" --source "$STAGE" --project "$P" --region "$REGION" --service-account "$RUNNER" \
-  --cpu 1 --memory 2Gi --task-timeout 3600 --max-retries 1 --labels app=ectwin \
+  --cpu 1 --memory 2Gi --task-timeout 10800 --max-retries 1 --labels app=ectwin \
   --set-env-vars "GCP_PROJECT_ID=$P,TWIN_BUCKET=$BUCKET" --set-secrets FLOOD_API_KEY=floodforecasting-api-key:latest --quiet
 gcloud run jobs add-iam-policy-binding "$JOB" --project "$P" --region "$REGION" --member "serviceAccount:$RUNNER" --role roles/run.invoker --quiet >/dev/null
 
