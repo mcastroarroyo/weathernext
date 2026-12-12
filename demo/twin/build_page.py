@@ -2,7 +2,7 @@
 
 Writes gemelo-ecuador.html (artifact body), preview.html and deploy/index.html (full documents).
 """
-import json, pathlib
+import json, os, pathlib, shutil
 
 HERE = pathlib.Path(__file__).parent
 DATA = HERE / 'data'
@@ -40,15 +40,18 @@ print('page built:', 'real forecast' if real != 'null' else 'demo only', '+ MIT 
 vpath = HERE / 'pipeline' / 'out' / 'verification.json'
 vdir = HERE / 'deploy' / 'verificacion' / 'data'; vdir.mkdir(parents=True, exist_ok=True)
 for old in vdir.glob('*.json'): old.unlink()
-runs = json.loads(vpath.read_text())['runs'] if vpath.exists() else []
+verif = json.loads(vpath.read_text()) if vpath.exists() else {}
+runs = verif.get('runs', [])
 index = []
 for r in runs:
     src = r.get('source', 'ecmwf_ifs_ens'); fname = f"{src}_{r['init'].replace(':', '')}.json"
     full = HERE / 'pipeline' / 'out' / 'verif_runs' / fname      # recomputed today (with parishes); reused runs are already published
-    if full.exists(): (vdir / fname).write_bytes(full.read_bytes())
+    if full.exists():
+        try: os.link(full, vdir / fname)                       # no second copy: the job's disk is memory
+        except OSError: shutil.copyfile(full, vdir / fname)
     elif 'areas' in r['levels'].get('parroquia', {}): (vdir / fname).write_text(json.dumps(r, ensure_ascii=False, separators=(',', ':')))
     index.append({'init': r['init'], 'source': src, 'leads': r['leads'], 'file': fname, 'calibrated': bool(r['levels']['canton'].get('calibrated', {}).get('active'))})
-(vdir / 'index.json').write_text(json.dumps({'runs': index, 'gate': json.loads(vpath.read_text()).get('gate', {}) if vpath.exists() else {}}, ensure_ascii=False))
+(vdir / 'index.json').write_text(json.dumps({'runs': index, 'gate': verif.get('gate', {})}, ensure_ascii=False))
 twin_css = (HERE / 'twin.template.html').read_text()
 twin_css = twin_css[twin_css.index('<style>'):twin_css.index('</style>') + 8]
 vpage = (HERE / 'verif.template.html').read_text().replace('<!--__CSS__-->', twin_css).replace('/*__TOPO__*/', topo).replace('/*__NAMES__*/', json.dumps(names, ensure_ascii=False))

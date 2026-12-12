@@ -2,7 +2,7 @@
 # Build and schedule the daily run as a Cloud Run Job, and point the web service at the published files.
 # Usage: GCP_PROJECT_ID=<project> job/deploy_job.sh      (REGION, SERVICE, JOB, SCHEDULE, RUNNER, BUCKET can be overridden)
 # Also schedules gde-nino-inamhi (INAMHI station rain every 3 h, ~1 min at 1 vCPU / 512 MiB).
-# Cost: both fit in Cloud Run's free tier; Cloud Scheduler ~US$0.20/month for the two schedules.
+# Cost: the daily run uses 1 vCPU / 4 GiB for about 1-2 h, close to the monthly free tier (a few US$ at most); Cloud Scheduler ~US$0.20/month.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${GCP_PROJECT_ID:?set GCP_PROJECT_ID}"; P="$GCP_PROJECT_ID"
@@ -21,7 +21,7 @@ cp data/web/*.json "$STAGE/data/web/"
 
 gcloud secrets add-iam-policy-binding floodforecasting-api-key --project "$P" --member "serviceAccount:$RUNNER" --role roles/secretmanager.secretAccessor --quiet >/dev/null
 gcloud run jobs deploy "$JOB" --source "$STAGE" --project "$P" --region "$REGION" --service-account "$RUNNER" \
-  --cpu 1 --memory 2Gi --task-timeout 10800 --max-retries 1 --labels app=ectwin \
+  --cpu 1 --memory 4Gi --task-timeout 10800 --max-retries 1 --labels app=ectwin \
   --set-env-vars "GCP_PROJECT_ID=$P,TWIN_BUCKET=$BUCKET" --set-secrets FLOOD_API_KEY=floodforecasting-api-key:latest --quiet
 gcloud run jobs add-iam-policy-binding "$JOB" --project "$P" --region "$REGION" --member "serviceAccount:$RUNNER" --role roles/run.invoker --quiet >/dev/null
 

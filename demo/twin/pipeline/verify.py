@@ -9,7 +9,7 @@ hits / misses / false alarms at P >= 0.5, and bias / MAE / correlation of the fo
 Every source in area_exceedance is verified (ECMWF IFS ENS, AIFS ENS, NOAA GEFS, WeatherNext 2 and their blend). Each run also gets a shadow calibration
 (calibrate.py) fitted only on pairs observed before it was issued, so its scores are out of sample.
 """
-import argparse, datetime as dt, functools, json, pathlib, tempfile, time
+import argparse, datetime as dt, functools, json, pathlib, resource, sys, tempfile, time
 import numpy as np, rasterio, requests
 from rasterio.windows import from_bounds
 from pipeline import inside, GEO, OUT, LAT_N, LAT_S, LON_W, LON_E
@@ -19,7 +19,7 @@ CHIRPS = 'https://data.chc.ucsb.edu/products/CHIRPS/v3.0/daily/prelim/sat/{y}/ch
 CACHE = pathlib.Path(__file__).parent / 'data' / 'chirps'
 THRS = [20, 30, 50]
 WINDOW = 'v2'                                       # observation windows: v2 = exact UTC day for 00Z runs (v1 used the 12Z approximation)
-RUNS_DIR = OUT / 'verif_runs'                       # full per-run results (with parishes) for the page; verification.json keeps cantons only
+RUNS_DIR = OUT / 'verif_runs'                       # compact per-run files (with parishes) for the page; verification.json keeps cantons only
 
 
 class NotYet(Exception): pass
@@ -46,7 +46,9 @@ def chirps_day(day):
         except requests.RequestException:
             if k == 4: raise
             time.sleep(20 * (k + 1)); continue
-        if r.status_code == 404: _missing.add(day); raise NotYet(day)
+        # the server answers 404, or lately 403, for a day it has not published; a 403 on an older day is a real refusal
+        if r.status_code == 404 or (r.status_code == 403 and (dt.datetime.now(dt.timezone.utc).date() - day).days <= 20):
+            print(f'CHIRPS {day}: not published yet (HTTP {r.status_code})'); _missing.add(day); raise NotYet(day)
         if r.status_code in (429, 500, 502, 503, 504) and k < 4: time.sleep(int(r.headers.get('Retry-After') or 0) or 20 * (k + 1)); continue
         r.raise_for_status(); break
     with tempfile.NamedTemporaryFile(suffix='.tif') as tmp:
@@ -116,7 +118,7 @@ def main():
                 r = verify_run(a.project, init, source)
                 if r:
                     calibrate_run(r, mine)
-                    (RUNS_DIR / run_file(r)).write_text(json.dumps(r, ensure_ascii=False, separators=(',', ':')))
+                    (RUNS_DIR / run_file(r)).write_text(json.dumps(page_run(r), ensure_ascii=False, separators=(',', ':')))
                     r['levels']['parroquia'].pop('areas', None)     # parish pairs live only in the per-run file
             if r: mine.append(r)
         runs += mine
@@ -127,7 +129,21 @@ def main():
     # one file for the verification page: every verified run, newest first, and the calibration that would apply today
     (OUT / 'verification.json').write_text(json.dumps({'generated': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'runs': runs[::-1],
                                                        'calibration': models, 'gate': gates}, ensure_ascii=False, separators=(',', ':')))
-    print('wrote', OUT / 'verification.json', f'({len(runs)} runs)')
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 ** 2 if sys.platform == 'darwin' else 1024)
+    files = sum(f.stat().st_size for f in RUNS_DIR.glob('*.json')) / 1024 ** 2
+    print('wrote', OUT / 'verification.json', f'({len(runs)} runs) · peak memory {peak:.0f} MB · run files {files:.0f} MB')
+
+
+def page_run(r):
+    """What the verification page needs of one run: area records as columns instead of one object per area and day.
+    On Cloud Run the job's disk is memory, so these files have to stay small."""
+    out = {k: r[k] for k in ('init', 'source', 'window', 'leads')} | {'levels': {}}
+    for lv, v in r['levels'].items():
+        rows = v['areas']; codes = sorted({x['code'] for x in rows}); at = {c: i for i, c in enumerate(codes)}
+        keys = [k for k in rows[0] if k != 'code'] if rows else []
+        out['levels'][lv] = {'calibrated': {'active': bool(v.get('calibrated', {}).get('active'))}, 'codes': codes,
+                             'cols': {'code': [at[x['code']] for x in rows], **{k: [x[k] for x in rows] for k in keys}}}
+    return out
 
 
 def run_file(r): return f"{r['source']}_{r['init'].replace(':', '')}.json"

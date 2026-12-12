@@ -195,7 +195,15 @@ document.getElementById('run').onchange = e => load(e.target.value, st.src);
 document.getElementById('src').onclick = e => { const b = e.target.closest('button'); if (b) load(st.run, b.dataset.v); };
 document.getElementById('cal').onclick = e => { const b = e.target.closest('button'); if (b && !b.disabled) { st.cal = b.dataset.v === 'true'; render(); } };
 
-async function get(file) { if (!cache.has(file)) cache.set(file, fetch(`verificacion/data/${file}`).then(r => r.json())); return cache.get(file); }
+// run files store the areas as columns (see page_run in verify.py); older files already have one object per area and day
+function expand(d) {
+  for (const v of Object.values(d.levels)) if (v.cols) {
+    const keys = Object.keys(v.cols);
+    v.areas = v.cols.code.map((c, i) => { const r = {}; for (const k of keys) r[k] = v.cols[k][i]; r.code = v.codes[c]; return r; }); delete v.cols;
+  }
+  return d;
+}
+async function get(file) { if (!cache.has(file)) cache.set(file, fetch(`verificacion/data/${file}`).then(r => r.json()).then(expand)); return cache.get(file); }
 async function load(init, src) {
   const runs = RUNS.filter(r => r.init === init), r = runs.find(x => x.source === src) || runs[0];
   st.run = init; st.src = r.source; st.data = await get(r.file); st.lead = Math.min(st.lead, st.data.leads.at(-1)); render();
