@@ -1,0 +1,9 @@
+ecmwf-opendata
+eccodes
+numpy
+requests
+rasterio
+google-cloud-bigquery
+pyshp
+numcodecs
+google-cloud-storage
